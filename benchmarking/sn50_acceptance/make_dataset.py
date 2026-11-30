@@ -78,16 +78,18 @@ class PromptBuilder:
         if target <= overhead:
             raise ValueError(f'Target {target} tokens is smaller than the fixed part ({overhead} tokens)')
 
-        # Enough shuffled background text to cover the target, then cut it to size by tokens.
+        # Shuffled background text, grown until the tokenizer says it covers the target with margin,
+        # then cut to size by tokens.
+        needed = target - overhead + 64
         pieces: List[str] = []
-        approx = 0.0
-        while approx < (target - overhead) * 1.3 + 50:
-            s = rng.choice(self.sentences)
-            pieces.append(s)
-            approx += len(s.split()) * 1.6
-        filler_ids = self.tok.encode(' '.join(pieces), add_special_tokens=False)
-        if len(filler_ids) < target - overhead:
-            raise RuntimeError('Not enough background text generated; this should not happen')
+        filler_ids: List[int] = []
+        while len(filler_ids) < needed:
+            words = 0
+            while words < (needed - len(filler_ids)) + 50:
+                s = rng.choice(self.sentences)
+                pieces.append(s)
+                words += len(s.split())
+            filler_ids = self.tok.encode(' '.join(pieces), add_special_tokens=False)
 
         # Cutting token ids mid-word makes the count jump by one either way, so cut a little short
         # at a word boundary, then top up one ' the' (one token) at a time to land exactly.
