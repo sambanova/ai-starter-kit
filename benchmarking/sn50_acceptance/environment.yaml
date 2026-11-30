@@ -1,0 +1,13 @@
+# Table 1 of the validation report. Fill in from capture_env.sh output and the deployment owners.
+title: Qwen3-235B on SN50
+components:
+  Hardware: SambaNova SN50
+  System firmware: TODO
+  Operating system: TODO
+  Software stack: SambaStack TODO (version)
+  Runtime: TODO
+  Inference engine: TODO
+  LLM: Qwen3-235B-A22B-Instruct-2507
+  Precision and parallelism: TODO (for example FP8, TP16, 2 nodes per instance)
+  Serving mode: Prefill and decode both on SN50
+  Benchmark client: ai-starter-kit benchmarking Kit, custom mode, via sn50_acceptance/run_point.py

@@ -1,0 +1,24 @@
+# Qwen3-235B on SN50. Used by run_point.py and aggregate.py.
+label: qwen3-235b
+model_name: Qwen3-235B-A22B-Instruct-2507       # API model name on the endpoint
+tokenizer: Qwen/Qwen3-235B-A22B-Instruct-2507    # used to build prompts of an exact token count
+count_mode: chat                                 # count includes the chat template (matches server prompt_tokens)
+
+input_tokens: 16000
+output_tokens: 512
+
+nodes_per_instance: 2        # TP16, 16 sockets
+base_nodes: 2                # scaling efficiency is measured against this node count
+target_tokens_per_s: null    # optional: target per base_nodes (input + output); shown in Table 2 when set
+
+# Load. Total concurrency = concurrency_per_instance x (nodes / nodes_per_instance), unless
+# run_point.py gets --concurrency. Find the knee first (see README).
+concurrency_per_instance: 16
+requests_per_worker: 10      # measured requests = concurrency x this (at least 10 for a steady window)
+warmup_requests_per_worker: 1
+repeats: 5
+cooldown_s: 20               # pause between repeats
+timeout_s: 3600              # per run, warm-up and measured are separate runs
+
+sampling_params: {}          # extra request fields; ignore_eos is already true by default in the Kit
+results_root: ../data/sn50_acceptance

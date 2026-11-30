@@ -1,0 +1,24 @@
+# Llama 3.1 405B on SN50. Used by run_point.py and aggregate.py.
+# With speculative decoding, report the draft acceptance rate (runs.csv) next to every number.
+# Check the deployment's context limit: 4000 input + 512 output needs more than 4096 tokens.
+label: llama31-405b
+model_name: Meta-Llama-3.1-405B-Instruct
+tokenizer: unsloth/Llama-3.1-8B-Instruct         # same tokenizer as 405B, not gated
+count_mode: chat
+
+input_tokens: 4000
+output_tokens: 512
+
+nodes_per_instance: 4
+base_nodes: 4
+target_tokens_per_s: null    # optional: target per base_nodes (input + output); shown in Table 2 when set
+
+concurrency_per_instance: 32 # find the knee first (see README)
+requests_per_worker: 10
+warmup_requests_per_worker: 1
+repeats: 5
+cooldown_s: 20
+timeout_s: 3600
+
+sampling_params: {}
+results_root: ../data/sn50_acceptance
