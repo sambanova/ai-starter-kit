@@ -487,10 +487,10 @@ def download_file(filename: str, key: Optional[str] = None) -> None:
             mime=file_mime,
             key=key if key is not None else Path(filename).name,
         )
-    except Exception as e:
-        logger.warning('Error reading file', str(e))
     except FileNotFoundError as e:
-        logger.warning('File not found', str(e))
+        logger.warning(f'File not found: {e}')
+    except Exception as e:
+        logger.warning(f'Error reading file: {e}')
 
 
 def create_temp_dir_with_subdirs(dir: str, subdirs: List[str] = []) -> None:
