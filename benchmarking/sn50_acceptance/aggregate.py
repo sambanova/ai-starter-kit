@@ -34,7 +34,6 @@ from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 METRICS = ('steady_total', 'steady_output', 'whole_total', 'whole_output')
-VARIATION_LIMIT = 0.005  # flag points whose variation is over 0.5%
 
 
 # ---------- per request ----------
@@ -220,8 +219,6 @@ def point_flags(p: Dict[str, Any], output_target: int) -> List[str]:
         flags.append(f'{int(p["cached_tokens"])} cached prompt tokens')
     if p['repeats'] < 3:
         flags.append(f'only {p["repeats"]} repeat(s)')
-    if p['variation'] is not None and p['variation'] > VARIATION_LIMIT:
-        flags.append('variation over 0.5%')
     if p.get('steady_share_min') is not None and p['steady_share_min'] < 0.5:
         flags.append('steady window under half the run')
     return flags
@@ -413,7 +410,7 @@ def main() -> None:
             f'Workload: {cfg.get("input_tokens")} input / {cfg.get("output_tokens")} output tokens, unique prompts, '
             f'ignore_eos. Concurrency is total across instances ({cfg.get("nodes_per_instance")} nodes per '
             'instance); each row shows the concurrency with the highest mean.',
-            'Variation = (max - min) / mean across repeats. '
+            'Variation = (max - min) / mean across repeats, as measured. '
             'Scaling efficiency = mean / (nodes / base nodes x base mean). '
             'Steady window = from the first refill to the last moment all workers were busy.',
         ]

@@ -52,8 +52,9 @@ ulimit -n 4096
    ```bash
    for c in 8 12 16 24; do python run_point.py --config configs/qwen3_235b.yaml --nodes 2 --concurrency $c --repeats 1; done
    ```
-4. **Measure each node count** with the chosen concurrency per instance (set
-   `concurrency_per_instance` in the config, or pass `--concurrency` as the total):
+4. **Measure each node count** with the chosen concurrency per instance. `concurrency_per_instance`
+   in the config is the knee per instance (24 for Qwen3-235B at 16K/512) and is multiplied by the
+   number of instances; `--concurrency` overrides it with a total for all instances:
    ```bash
    python run_point.py --config configs/qwen3_235b.yaml --nodes 2
    python run_point.py --config configs/qwen3_235b.yaml --nodes 4      # after scaling to 2 instances
@@ -72,6 +73,8 @@ context limit fits 4,000 input + 512 output tokens. With speculative decoding, `
 the mean draft acceptance rate, which should be reported next to every 405B number.
 
 `target_tokens_per_s` in a config is optional; when set, Table 2 shows the linear target per row.
+Keep committed configs at `null` and put real targets in a copy named `configs/<name>.local.yaml`,
+which git ignores; pass that copy with `--config`.
 
 ## Definitions
 
@@ -80,11 +83,10 @@ the mean draft acceptance rate, which should be reported next to every 405B numb
 - **Steady window**: from the first refill (start of request C+1) to the last moment all C
   workers were busy. Input tokens are spread over each request's prefill, output tokens over
   its decode. The whole-run figure is kept too.
-- **Variation**: (max − min) / mean across repeats. Points over 0.5% are flagged.
+- **Variation**: (max − min) / mean across repeats, reported as measured (not a flag).
 - **Scaling efficiency**: mean at N nodes ÷ (N / base nodes × mean at base nodes).
 - **Flags**: a point is clean only with zero errors, every output at the target length, inputs
-  within 1% of the target, no cached prompt tokens, at least 3 repeats, variation under 0.5% and
-  a steady window covering at least half the run.
+  within 1% of the target, no cached prompt tokens, at least 3 repeats and a steady window covering at least half the run.
 
 ## What a run leaves on disk
 

@@ -126,7 +126,7 @@ def main() -> None:
     assert rows[2]['concurrency'] == '4' and rows[4]['concurrency'] == '8', 'concurrency should scale with instances'
     assert rows[2]['repeats'] == '3' and rows[4]['repeats'] == '3'
     for n in (2, 4):
-        assert rows[n]['flags'] == '' or 'variation' in rows[n]['flags'], (
+        assert rows[n]['flags'] == '', (
             f'clean point {n} has flags: {rows[n]["flags"]}'
         )
     eff = float(rows[4]['scaling_efficiency'])
