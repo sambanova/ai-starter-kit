@@ -9,16 +9,18 @@ output_tokens: 512
 
 nodes_per_instance: 2        # TP16, 16 sockets
 base_nodes: 2                # scaling efficiency is measured against this node count
-target_tokens_per_s: null    # optional: target per base_nodes (input + output); shown in Table 2 when set
+target_tokens_per_s: null    # optional: target per base_nodes (input + output); shown in Table 2 when set.
+                             # Keep real targets in a git-ignored configs/*.local.yaml copy.
 
 # Load. Total concurrency = concurrency_per_instance x (nodes / nodes_per_instance), unless
 # run_point.py gets --concurrency. Find the knee first (see README).
-concurrency_per_instance: 16
+concurrency_per_instance: 24 # knee on one SN50 instance at 16K/512: throughput flattens past 24, TTFT keeps growing
 requests_per_worker: 10      # measured requests = concurrency x this (at least 10 for a steady window)
 warmup_requests_per_worker: 1
 repeats: 5
 cooldown_s: 20               # pause between repeats
 timeout_s: 3600              # per run, warm-up and measured are separate runs
 
-sampling_params: {}          # extra request fields; ignore_eos is already true by default in the Kit
+sampling_params:             # extra request fields sent with every request
+  ignore_eos: true           # the Kit defaults to true; explicit so it is recorded in the manifest
 results_root: ../data/sn50_acceptance

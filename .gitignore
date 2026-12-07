@@ -260,3 +260,6 @@ utils/eval/weave
 kits_to_deploy.json
 deploy_kits.sh
 test_results
+
+# SN50 acceptance: local configs with internal targets
+benchmarking/sn50_acceptance/configs/*.local.yaml
