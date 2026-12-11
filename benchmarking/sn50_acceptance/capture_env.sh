@@ -28,7 +28,8 @@ run helm.txt             helm list -A
 # from it. Use the CPU model only if the cluster publishes it (Node Feature Discovery labels).
 # Reading lscpu or /proc/cpuinfo would need a privileged pod on the host, which this read-only
 # script does not create, and the vcluster usually does not allow.
-host_cpu() {
+host_cpu() ( # subshell, so pipefail stays local and a kubectl failure reaches "(exit N)"
+  set -o pipefail
   kubectl get nodes -o go-template='{{range .items}}{{.metadata.name}}{{"\t"}}{{index .metadata.labels "acpHost"}}{{"\t"}}{{index .metadata.labels "feature.node.kubernetes.io/cpu-model.vendor_id"}}{{"\t"}}{{index .metadata.labels "feature.node.kubernetes.io/cpu-model.family"}}{{"\t"}}{{index .metadata.labels "feature.node.kubernetes.io/cpu-model.id"}}{{"\n"}}{{end}}' \
   | while IFS=$'\t' read -r node host vendor family model; do
       if [ -n "$vendor" ] && [ "$vendor" != "<no value>" ]; then
@@ -37,7 +38,7 @@ host_cpu() {
         echo "$node ($host): host CPU: not captured (confirm with infra)"
       fi
     done
-}
+)
 echo "\$ host CPU from Node Feature Discovery labels" > "$OUT/host_cpu.txt"
 host_cpu >> "$OUT/host_cpu.txt" 2>&1 || echo "(exit $?)" >> "$OUT/host_cpu.txt"
 
