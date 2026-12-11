@@ -11,7 +11,7 @@ evaluator in custom mode, and turn its raw files into the report tables.
 | `make_dataset.py` | Unique prompts of an exact token count (chat template included) |
 | `run_point.py` | One point: N nodes, concurrency C, R repeats, each with a warm-up on separate prompts |
 | `aggregate.py` | `requests.csv`, `runs.csv`, `points.csv`, Table 2 (and Table 1) in the report's format |
-| `capture_env.sh` | Read-only snapshot of the cluster (nodes, ModelDeployments, images, helm) |
+| `capture_env.sh` | Read-only snapshot of the cluster (nodes, ModelDeployments, images, helm, host CPU when the cluster publishes it). `kubernetes.io/arch=amd64` only means x86-64, so confirm the host CPU vendor with infra |
 | `environment.yaml` | Table 1 values, filled by hand from the snapshot and the deployment owners |
 | `tests/test_end_to_end.py` | Whole pipeline against a fake endpoint, no cluster needed |
 
