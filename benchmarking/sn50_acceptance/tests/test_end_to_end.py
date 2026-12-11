@@ -74,6 +74,38 @@ def run_point(config: str, nodes: int, port: int, extra: list[str] | None = None
         raise SystemExit(f'run_point.py failed for {nodes} nodes')
 
 
+def check_config_override(tmp: str, label_dir: str, rows: dict[int, dict[str, str]]) -> None:
+    """--config replaces only the target; a label with no measured point stops with an error."""
+    override = os.path.join(tmp, 'override.local.yaml')
+    with open(override, 'w') as fh:
+        fh.write('label: fake-qwen\ntarget_tokens_per_s: 12345\n')
+    out = os.path.join(tmp, 'report_override')
+    subprocess.run(
+        [sys.executable, os.path.join(PKG, 'aggregate.py'), label_dir, '--config', override, '--out', out],
+        check=True,
+        cwd=PKG,
+        capture_output=True,
+    )
+    with open(os.path.join(out, 'table2_fake-qwen.csv')) as fh:
+        new = {int(r['nodes']): r for r in csv.DictReader(fh)}
+    for n, base in rows.items():
+        assert float(new[n]['target']) == 12345 * n / 2, f'target at {n} nodes: {new[n]["target"]}'
+        same = {k: v for k, v in base.items() if k != 'target'}
+        changed = {k: v for k, v in new[n].items() if k != 'target'}
+        assert same == changed, f'--config changed more than the target at {n} nodes'
+
+    wrong = os.path.join(tmp, 'wrong.local.yaml')
+    with open(wrong, 'w') as fh:
+        fh.write('label: not-measured\ntarget_tokens_per_s: 1\n')
+    res = subprocess.run(
+        [sys.executable, os.path.join(PKG, 'aggregate.py'), label_dir, '--config', wrong, '--out', out],
+        cwd=PKG,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0 and 'matches no measured point' in res.stderr, (res.returncode, res.stderr)
+
+
 def main() -> None:
     tmp = tempfile.mkdtemp(prefix='sn50_e2e_')
     results_root = os.path.join(tmp, 'results')
@@ -138,6 +170,8 @@ def main() -> None:
     assert os.path.exists(os.path.join(report, 'table1.md'))
     with open(os.path.join(label_dir, os.listdir(label_dir)[0], 'manifest.json')) as fh:
         assert json.load(fh)['plan']['label'] == 'fake-qwen'
+
+    check_config_override(tmp, label_dir, rows)
 
     print(f'\nOK: end-to-end harness test passed ({tmp})')
     shutil.rmtree(tmp, ignore_errors=True)

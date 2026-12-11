@@ -34,6 +34,8 @@ import statistics
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import yaml
+
 METRICS = ('steady_total', 'steady_output', 'whole_total', 'whole_output')
 
 
@@ -256,8 +258,6 @@ def fmt(v: Any, kind: str = 'num') -> str:
 
 
 def render_table1(env_path: str) -> str:
-    import yaml
-
     with open(env_path) as fh:
         env = yaml.safe_load(fh)
     lines = [
@@ -329,8 +329,6 @@ def main() -> None:
     # Targets can be set after measuring (they may live only in a local config). Everything else
     # stays as recorded in the manifests, so the numbers describe what was actually run.
     for path in args.config:
-        import yaml
-
         with open(path) as fh:
             override = yaml.safe_load(fh)
         if override.get('label') not in configs:
