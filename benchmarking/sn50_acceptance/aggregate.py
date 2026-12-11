@@ -20,6 +20,7 @@ Definitions (also written at the foot of each table):
 Usage:
     python aggregate.py ../data/sn50_acceptance/qwen3-235b
     python aggregate.py ../data/sn50_acceptance/qwen3-235b --metric whole_total --environment environment.yaml
+    python aggregate.py ../data/sn50_acceptance/llama31-405b/<point> --config configs/llama31_405b.local.yaml
 """
 
 from __future__ import annotations
@@ -284,6 +285,13 @@ def main() -> None:
         help='Allowed relative gap between server and target input tokens',
     )
     p.add_argument('--environment', help='YAML with the Table 1 components')
+    p.add_argument(
+        '--config',
+        action='append',
+        default=[],
+        help='Config YAML (e.g. configs/<model>.local.yaml) whose target_tokens_per_s replaces the one recorded '
+        'in the manifests of the same label. Nothing else is read from it. Repeat for several models.',
+    )
     args = p.parse_args()
 
     out_dir = args.out or os.path.join(args.paths[0], 'report')
@@ -317,6 +325,20 @@ def main() -> None:
 
     if not all_runs:
         raise SystemExit('No runs found. Point this at a folder that contains run_point.py output.')
+
+    # Targets can be set after measuring (they may live only in a local config). Everything else
+    # stays as recorded in the manifests, so the numbers describe what was actually run.
+    for path in args.config:
+        import yaml
+
+        with open(path) as fh:
+            override = yaml.safe_load(fh)
+        if override.get('label') not in configs:
+            raise SystemExit(f'{path}: label {override.get("label")!r} matches no measured point')
+        configs[override['label']] = {
+            **configs[override['label']],
+            'target_tokens_per_s': override.get('target_tokens_per_s'),
+        }
 
     groups: Dict[Tuple[str, int, int], List[Dict[str, Any]]] = defaultdict(list)
     for r in all_runs:
