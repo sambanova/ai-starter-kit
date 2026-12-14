@@ -263,3 +263,4 @@ test_results
 
 # SN50 acceptance: local configs with internal targets
 benchmarking/sn50_acceptance/configs/*.local.yaml
+benchmarking/sn50_acceptance/campaigns/*.local.yaml

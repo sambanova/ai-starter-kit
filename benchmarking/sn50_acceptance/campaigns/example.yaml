@@ -1,0 +1,34 @@
+# Example scaling campaign plan for run_campaign.py. Copy it to campaigns/<name>.local.yaml
+# (ignored by git) and fill in the real config, inventory and deployment details there.
+# Check what would run (racks drawn, concurrency, prompt count) without touching the cluster:
+#   python run_campaign.py plan campaigns/<name>.local.yaml
+name: example-scaling
+config: ../configs/qwen3_235b.yaml         # model config; point it at your .local.yaml copy to show the target
+seed: 1234                                # racks per point are drawn from this; change it to redraw
+nodes_per_rack: 2
+rack_counts: [1, 2]                       # one point per entry (each must fit the inventory)
+dataset_workers: 8                        # processes building prompts
+# repeats: 5                              # optional overrides of the model config
+# requests_per_worker: 10
+# concurrency_per_instance: 24
+
+# Inventory: each rack's node names, as in `python run_campaign.py inventory` ...
+racks:
+  rack01: [node-1, node-2]
+  rack02: [node-3, node-4]
+# ... or, if the nodes carry a rack label, remove `racks` and set it here:
+# rack_label: <node label holding the rack name>
+
+deploy:
+  mode: manual                # manual | kubectl  (helm: not yet). See run_campaign.py --help.
+  name: <model-deployment>    # manual: the deployment you scale; kubectl: the one the script creates
+  namespace: <namespace>
+  ready_timeout_s: 1800
+  enforce_drawn_nodes: true   # false if the deployment can't be pinned to chosen racks (then only the node count is checked)
+  # kubectl mode only: the ModelDeployment spec. groups[].minReplicas and a pool nodeSelector
+  # (sn50-acceptance/pool=<point>) are set per point.
+  template:
+    bundle: <bundle-name>
+    groups:
+      - name: default
+    nodeSelector: {}

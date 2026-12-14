@@ -10,6 +10,12 @@ Usage:
     python run_point.py --config configs/qwen3_235b.yaml --nodes 2
     python run_point.py --config configs/qwen3_235b.yaml --nodes 2 --concurrency 8 --repeats 1
     python run_point.py --config configs/qwen3_235b.yaml --nodes 4 --dry-run    # build prompts, send nothing
+    python run_point.py --config configs/qwen3_235b.yaml --nodes 4 --deployment <model-deployment>   # check pods first
+    python run_point.py --config configs/qwen3_235b.yaml --nodes 4 --prepare-datasets DIR --workers 8
+
+Placement check: with --deployment, the run refuses to start unless the deployment has exactly
+--nodes ready rank pods, one per node (and within --allowed-nodes when given), and checks again
+after the last repeat. Without --deployment nothing is checked and the manifest says so.
 """
 
 from __future__ import annotations
@@ -19,10 +25,11 @@ import datetime as dt
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import yaml
 
@@ -31,6 +38,7 @@ REPO_ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+import cluster  # noqa: E402
 from make_dataset import PromptBuilder, load_tokenizer, make_dataset  # noqa: E402
 
 
@@ -85,6 +93,63 @@ def run_kit(
     }
 
 
+def dataset_paths(ds_dir: str, r: int) -> Dict[str, str]:
+    return {
+        'warmup': os.path.join(ds_dir, f'r{r}_warmup.jsonl'),
+        'measured': os.path.join(ds_dir, f'r{r}_measured.jsonl'),
+    }
+
+
+def _lines(path: str) -> int:
+    with open(path) as fh:
+        return sum(1 for line in fh if line.strip())
+
+
+def prepare_datasets(
+    builder: PromptBuilder,
+    cfg: Dict[str, Any],
+    ds_dir: str,
+    repeats: int,
+    n_warmup: int,
+    n_measured: int,
+    tag: str,
+    workers: int,
+) -> List[Dict[str, Dict[str, Any]]]:
+    """Builds (or reuses, when the files exist with the right number of prompts) the warm-up and
+    measured datasets of every repeat. Prompts are unique per `tag` and repeat."""
+    out = []
+    for r in range(1, repeats + 1):
+        paths = dataset_paths(ds_dir, r)
+        info: Dict[str, Dict[str, Any]] = {}
+        for phase, n in (('warmup', n_warmup), ('measured', n_measured)):
+            path = paths[phase]
+            info_path = path + '.info.json'
+            if n and os.path.exists(path) and os.path.exists(info_path) and _lines(path) == n:
+                with open(info_path) as fh:
+                    old = json.load(fh)
+                same = (
+                    old.get('input_tokens_target') == cfg['input_tokens']
+                    and old.get('tokenizer') == builder.tok.name_or_path
+                    and old.get('count_mode') == builder.count_mode
+                    and old.get('min_tokens') == old.get('max_tokens') == cfg['input_tokens']
+                )
+                if same:
+                    info[phase] = {**old, 'path': path, 'reused': True}
+                    continue
+            if not n:
+                info[phase] = {'path': None, 'num_prompts': 0}
+                continue
+            nonce = f'{tag}-r{r}' + ('-warmup' if phase == 'warmup' else '')
+            built = make_dataset(builder, n, cfg['input_tokens'], nonce, path, workers=workers)
+            with open(info_path, 'w') as fh:
+                json.dump(built, fh)
+            info[phase] = built
+        out.append(info)
+        reused = ' (reused)' if all(v.get('reused') for v in info.values() if v.get('num_prompts')) else ''
+        print(f'[repeat {r}/{repeats}] prompts ready{reused}: warm-up {n_warmup}, measured {n_measured}', flush=True)
+    return out
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--config', required=True)
@@ -94,6 +159,15 @@ def main() -> None:
     p.add_argument('--requests-per-worker', type=int, help='Override the config')
     p.add_argument('--note', default='', help='Free text stored with the run, e.g. build or bundle name')
     p.add_argument('--dry-run', action='store_true', help='Build the prompts and print the plan; send nothing')
+    p.add_argument('--results-dir', help='Folder for this point (default: <results_root>/<label>)')
+    p.add_argument('--datasets', help='Dataset folder to reuse or fill (default: <point folder>/datasets)')
+    p.add_argument('--prepare-datasets', metavar='DIR', help='Only build the datasets into DIR, then exit')
+    p.add_argument('--tag', help='Unique tag for the prompts (default: from label, time, nodes, concurrency)')
+    p.add_argument('--workers', type=int, default=1, help='Processes building prompts')
+    p.add_argument('--delete-datasets', action='store_true', help='Delete the datasets after the point ran')
+    p.add_argument('--deployment', help='ModelDeployment to check before and after: exactly --nodes ready pods')
+    p.add_argument('--namespace', default='sambastack')
+    p.add_argument('--allowed-nodes', help='Comma-separated node names the pods must stay within')
     args = p.parse_args()
 
     cfg = load_config(args.config)
@@ -107,9 +181,19 @@ def main() -> None:
     n_warmup = concurrency * cfg.get('warmup_requests_per_worker', 1)
 
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
+    tag = args.tag or f'{cfg["label"]}-{stamp}-n{args.nodes}-c{concurrency}'
+
+    if args.prepare_datasets:
+        builder = PromptBuilder(load_tokenizer(cfg['tokenizer']), cfg.get('count_mode', 'chat'))
+        prepare_datasets(builder, cfg, args.prepare_datasets, repeats, n_warmup, n_measured, tag, args.workers)
+        print(f'Datasets in {args.prepare_datasets}')
+        return
+
     results_root = os.path.normpath(os.path.join(HERE, cfg['results_root']))
-    point_dir = os.path.join(results_root, cfg['label'], f'{stamp}_n{args.nodes}_c{concurrency}')
+    parent = os.path.abspath(args.results_dir) if args.results_dir else os.path.join(results_root, cfg['label'])
+    point_dir = os.path.join(parent, f'{stamp}_n{args.nodes}_c{concurrency}')
     os.makedirs(point_dir, exist_ok=True)
+    allowed = [n for n in (args.allowed_nodes or '').split(',') if n] or None
 
     plan = {
         'label': cfg['label'],
@@ -129,6 +213,18 @@ def main() -> None:
     if not args.dry_run and not os.environ.get('SAMBANOVA_API_KEY'):
         sys.exit('SAMBANOVA_API_KEY is not set')
 
+    placement_before: Optional[Dict[str, Any]] = None
+    if args.deployment and not args.dry_run:
+        try:
+            placement_before = cluster.check_placement(args.deployment, args.namespace, args.nodes, allowed)
+        except cluster.KubectlError as e:
+            if not os.listdir(point_dir):
+                os.rmdir(point_dir)
+            sys.exit(f'Placement check failed, not measuring: {e}')
+        print(f'Placement OK: {placement_before["ready_pods"]} pods on {", ".join(placement_before["hosts"])}')
+    elif not args.dry_run:
+        print('Note: no --deployment given, so the number of nodes serving this point is not checked.')
+
     manifest = {
         'plan': plan,
         'config': {k: v for k, v in cfg.items() if not k.startswith('_')},
@@ -140,23 +236,19 @@ def main() -> None:
         'started_at': dt.datetime.now().isoformat(),
         'command': ' '.join(sys.argv),
         'dry_run': args.dry_run,
+        'placement_before': placement_before,
+        'placement_checked': placement_before is not None,
     }
     with open(os.path.join(point_dir, 'manifest.json'), 'w') as fh:
         json.dump(manifest, fh, indent=2)
 
     builder = PromptBuilder(load_tokenizer(cfg['tokenizer']), cfg.get('count_mode', 'chat'))
     index_path = os.path.join(point_dir, 'runs.jsonl')
+    ds_dir = os.path.abspath(args.datasets) if args.datasets else os.path.join(point_dir, 'datasets')
+    datasets = prepare_datasets(builder, cfg, ds_dir, repeats, n_warmup, n_measured, tag, args.workers)
 
     for r in range(1, repeats + 1):
-        nonce = f'{cfg["label"]}-{stamp}-n{args.nodes}-c{concurrency}-r{r}'
-        ds_dir = os.path.join(point_dir, 'datasets')
-        warm = make_dataset(
-            builder, n_warmup, cfg['input_tokens'], nonce + '-warmup', os.path.join(ds_dir, f'r{r}_warmup.jsonl')
-        )
-        meas = make_dataset(
-            builder, n_measured, cfg['input_tokens'], nonce, os.path.join(ds_dir, f'r{r}_measured.jsonl')
-        )
-        print(f'[repeat {r}/{repeats}] prompts ready: warm-up {warm["num_prompts"]}, measured {meas["num_prompts"]}')
+        warm, meas = datasets[r - 1]['warmup'], datasets[r - 1]['measured']
         if args.dry_run:
             continue
 
@@ -188,9 +280,27 @@ def main() -> None:
             time.sleep(cfg.get('cooldown_s', 0))
 
     manifest['finished_at'] = dt.datetime.now().isoformat()
+    exit_code = 0
+    if placement_before is not None:
+        # Catch anything that changed the serving set during the run (autoscaling, a restarted pod).
+        try:
+            after = cluster.check_placement(args.deployment, args.namespace, args.nodes, allowed)
+            manifest['placement_after'] = after
+            if after['nodes'] != placement_before['nodes']:
+                manifest['placement_changed'] = True
+                exit_code = 3
+        except cluster.KubectlError as e:
+            manifest['placement_after'] = {'error': str(e)}
+            manifest['placement_changed'] = True
+            exit_code = 3
     with open(os.path.join(point_dir, 'manifest.json'), 'w') as fh:
         json.dump(manifest, fh, indent=2)
+    if args.delete_datasets and not args.dry_run:
+        shutil.rmtree(ds_dir, ignore_errors=True)
     print(f'Done. Results in {point_dir}')
+    if exit_code:
+        print(f'Placement changed during the run (see manifest.json): {point_dir}', file=sys.stderr)
+        sys.exit(exit_code)
 
 
 if __name__ == '__main__':

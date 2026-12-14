@@ -8,12 +8,17 @@ evaluator in custom mode, and turn its raw files into the report tables.
 | File | What it does |
 |---|---|
 | `configs/qwen3_235b.yaml`, `configs/llama31_405b.yaml` | Workload, instance size, optional target, concurrency, repeats |
-| `make_dataset.py` | Unique prompts of an exact token count (chat template included) |
-| `run_point.py` | One point: N nodes, concurrency C, R repeats, each with a warm-up on separate prompts |
+| `make_dataset.py` | Unique prompts of an exact token count (chat template included), optionally in several processes |
+| `run_point.py` | One point: N nodes, concurrency C, R repeats, each with a warm-up on separate prompts. With `--deployment` it first checks the deployment runs on exactly N nodes, and again at the end |
+| `run_campaign.py` | A whole scaling campaign from a plan: racks drawn at random per point, deploy, check, snapshot, measure, report, tear down; resumable |
+| `cluster.py` | kubectl helpers: rank pods of a ModelDeployment, their nodes, readiness |
+| `campaigns/example.yaml` | Example campaign plan; real plans go in `campaigns/<name>.local.yaml` (ignored by git) |
 | `aggregate.py` | `requests.csv`, `runs.csv`, `points.csv`, Table 2 (and Table 1) in the report's format |
 | `capture_env.sh` | Read-only snapshot of the cluster (nodes, ModelDeployments, images, helm, host CPU when the cluster publishes it). `kubernetes.io/arch=amd64` only means x86-64, so confirm the host CPU vendor with infra |
 | `environment.yaml` | Table 1 values, filled by hand from the snapshot and the deployment owners |
 | `tests/test_end_to_end.py` | Whole pipeline against a fake endpoint, no cluster needed |
+| `tests/test_campaign.py` | `run_campaign.py` end to end with a fake kubectl and a fake endpoint |
+| `tests/smoke_concurrency.py` | One point at 384 concurrent 16K-token requests against the fake endpoint: does the client keep up |
 
 ## Setup
 
@@ -76,6 +81,42 @@ the mean draft acceptance rate, which should be reported next to every 405B numb
 Keep committed configs at `null` and put real targets in a copy named `configs/<name>.local.yaml`,
 which git ignores; pass that copy with `--config`.
 
+## Scaling campaign (phase 2)
+
+`run_campaign.py` runs every rack count of one model in a row, unattended. Each point:
+
+1. draws its racks at random from the inventory (seeded, independently of the other points);
+2. deploys `instances = racks x nodes_per_rack / nodes_per_instance` instances on them;
+3. waits until the deployment serves, then checks that exactly the expected rank pods are ready,
+   one per node, all on the drawn nodes;
+4. snapshots the cluster into the point's folder (`capture_env.sh`);
+5. runs `run_point.py` (which checks the placement again at the end) and refreshes the report;
+6. tears the deployment down.
+
+Prompts for the next point are built in the background while the current one runs, and deleted
+after use (a 16-rack Qwen point needs ~21,000 prompts of 16K tokens, about 1.5 GB).
+
+```bash
+python run_campaign.py inventory                          # node names, hosts, rack labels
+python run_campaign.py plan   campaigns/<name>.local.yaml # points, racks drawn, prompt count
+python run_campaign.py run    campaigns/<name>.local.yaml # Ctrl-C safe; run again to resume
+python run_campaign.py status campaigns/<name>.local.yaml # one line per point: mean, % of target, scaling
+```
+
+Deploy modes (`deploy.mode` in the plan): `manual` pauses at each point, says what to deploy and
+waits for Enter, then does the checks itself; `kubectl` applies a ModelDeployment with
+`groups[].minReplicas` set per point and a `nodeSelector` on a temporary node label
+(`sn50-acceptance/pool=<point>`) that it sets on the drawn racks and removes afterwards. Before
+starting, the campaign refuses to run if another deployment serves the same model, since the
+gateway could send it part of the load.
+
+Everything lands in `../data/sn50_acceptance/campaigns/<name>/`: `state.json` (status of every
+point, racks drawn, placement), `campaign.log`, `points/<id>/` (snapshot and run_point output)
+and `report/` (Table 2 across all points).
+
+Run it from a host that stays up for the whole campaign (about 14 hours for both models),
+ideally close to the cluster, inside `tmux` or `screen`.
+
 ## Definitions
 
 - **Throughput**: tokens over seconds, all requests together. `total` counts input + output,
@@ -89,6 +130,9 @@ which git ignores; pass that copy with `--config`.
   within 1% of the target, no cached prompt tokens, at least 3 repeats and a steady window covering at least half the run.
 
 ## What a run leaves on disk
+
+`manifest.json` also records the placement before and after the run when `--deployment` is given.
+
 
 ```
 ../data/sn50_acceptance/<label>/<timestamp>_n<nodes>_c<concurrency>/

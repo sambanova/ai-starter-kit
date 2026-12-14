@@ -19,7 +19,7 @@ import argparse
 import json
 import os
 import random
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -92,17 +92,42 @@ class PromptBuilder:
             filler_ids = self.tok.encode(' '.join(pieces), add_special_tokens=False)
 
         # Cutting token ids mid-word makes the count jump by one either way, so cut a little short
-        # at a word boundary, then top up one ' the' (one token) at a time to land exactly.
+        # at a word boundary, then top up with ' the' (one token each) to land exactly. The whole
+        # gap is added at once and re-counted, because each count of a 16K prompt costs ~30 ms.
         k = max(1, target - overhead - 8)
         filler = self.tok.decode(filler_ids[:k]).rsplit(' ', 1)[0]
-        for _ in range(64):
-            n = self.count(self._assemble(header, filler))
+        pad = 0
+        for _ in range(16):
+            n = self.count(self._assemble(header, filler + ' the' * pad))
             if n == target:
-                return self._assemble(header, filler)
-            if n > target:
+                return self._assemble(header, filler + ' the' * pad)
+            if n < target:
+                pad += target - n
+            elif pad > 0:
+                pad -= min(pad, n - target)
+            else:
                 break
-            filler += ' the'
         raise RuntimeError(f'Could not build a prompt of exactly {target} tokens')
+
+
+_WORKER: Dict[str, Any] = {}
+
+
+def _worker_init(tokenizer: str, count_mode: str) -> None:
+    os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
+    _WORKER['builder'] = PromptBuilder(load_tokenizer(tokenizer), count_mode)
+
+
+def _build_one(builder: PromptBuilder, input_tokens: int, nonce: str, seed: Any, i: int) -> Tuple[str, int]:
+    # One generator per prompt, so the output is the same whatever the number of workers.
+    rng = random.Random(f'{seed if seed is not None else nonce}-{i}')
+    text = builder.build(input_tokens, f'Request {nonce}-{i:05d}.', rng)
+    return text, builder.count(text)
+
+
+def _worker_build(job: Tuple[int, str, Any, int]) -> Tuple[str, int]:
+    input_tokens, nonce, seed, i = job
+    return _build_one(_WORKER['builder'], input_tokens, nonce, seed, i)
 
 
 def make_dataset(
@@ -112,15 +137,27 @@ def make_dataset(
     nonce: str,
     output_path: str,
     seed: Optional[int] = None,
+    workers: int = 1,
 ) -> Dict[str, Any]:
-    rng = random.Random(seed if seed is not None else nonce)
+    """Writes `num_prompts` unique prompts of exactly `input_tokens` tokens to `output_path` (JSONL).
+
+    `workers` > 1 builds in that many processes (each loads the tokenizer once); worth it from a
+    few hundred 16K prompts, where one process does ~10 prompts/s.
+    """
     os.makedirs(os.path.dirname(os.path.abspath(output_path)) or '.', exist_ok=True)
-    counts = []
+    if workers > 1 and num_prompts >= 2 * workers:
+        import multiprocessing as mp
+
+        jobs = [(input_tokens, nonce, seed, i) for i in range(num_prompts)]
+        ctx = mp.get_context('spawn')
+        init_args = (builder.tok.name_or_path, builder.count_mode)
+        with ctx.Pool(workers, initializer=_worker_init, initargs=init_args) as pool:
+            results = pool.map(_worker_build, jobs, chunksize=max(1, num_prompts // (workers * 8)))
+    else:
+        results = [_build_one(builder, input_tokens, nonce, seed, i) for i in range(num_prompts)]
+    counts = [c for _, c in results]
     with open(output_path, 'w') as fh:
-        for i in range(num_prompts):
-            header = f'Request {nonce}-{i:05d}.'
-            text = builder.build(input_tokens, header, rng)
-            counts.append(builder.count(text))
+        for text, _ in results:
             fh.write(json.dumps({'prompt': text}) + '\n')
     return {
         'path': output_path,
@@ -143,10 +180,11 @@ def main() -> None:
     p.add_argument('--nonce', required=True, help='Unique tag written at the start of every prompt')
     p.add_argument('--output', required=True)
     p.add_argument('--count-mode', choices=['chat', 'raw'], default='chat')
+    p.add_argument('--workers', type=int, default=1, help='Processes building prompts in parallel')
     args = p.parse_args()
 
     builder = PromptBuilder(load_tokenizer(args.tokenizer), args.count_mode)
-    info = make_dataset(builder, args.num_prompts, args.input_tokens, args.nonce, args.output)
+    info = make_dataset(builder, args.num_prompts, args.input_tokens, args.nonce, args.output, workers=args.workers)
     print(json.dumps(info, indent=2))
 
 

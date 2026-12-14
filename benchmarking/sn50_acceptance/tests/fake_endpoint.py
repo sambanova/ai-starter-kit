@@ -81,7 +81,13 @@ def make_server(
             self.wfile.write(b'data: [DONE]\n\n')
             self.wfile.flush()
 
-    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    class Server(ThreadingHTTPServer):
+        # Python's default listen backlog is 5: at hundreds of simultaneous connects the kernel drops
+        # SYNs and clients end in ConnectTimeout. Real gateways queue far more.
+        request_queue_size = 4096
+        daemon_threads = True
+
+    return Server(('127.0.0.1', port), Handler)
 
 
 def serve_in_background(server: ThreadingHTTPServer) -> threading.Thread:
