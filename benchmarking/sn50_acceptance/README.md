@@ -103,6 +103,10 @@ python run_campaign.py run    campaigns/<name>.local.yaml # Ctrl-C safe; run aga
 python run_campaign.py status campaigns/<name>.local.yaml # one line per point: mean, % of target, scaling
 ```
 
+The inventory is `racks:` in the plan (rack -> its nodes), or `rack_label` when a node label
+names the rack. With `racks_by: host` the lists hold host names, as a datacenter inventory gives
+them, and are matched to nodes through the nodes' host label when the campaign runs.
+
 Deploy modes (`deploy.mode` in the plan): `manual` pauses at each point, says what to deploy and
 waits for Enter, then does the checks itself; `kubectl` applies a ModelDeployment with
 `groups[].minReplicas` set per point and a `nodeSelector` on a temporary node label

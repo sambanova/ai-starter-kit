@@ -77,10 +77,23 @@ def load_plan(path: str) -> Dict[str, Any]:
     return plan
 
 
-def inventory(plan: Dict[str, Any], live_nodes: Optional[List[Dict[str, Any]]] = None) -> Dict[str, List[str]]:
-    """rack -> node names, from the plan's `racks` list, or grouped by the node label `rack_label`."""
+def inventory(
+    plan: Dict[str, Any], live_nodes: Optional[List[Dict[str, Any]]] = None, resolve: bool = False
+) -> Dict[str, List[str]]:
+    """rack -> node names, from the plan's `racks` list, or grouped by the node label `rack_label`.
+
+    With `racks_by: host` the list holds host names (as in the datacenter inventory); `resolve`
+    turns them into node names through the nodes' host label, which needs the cluster. The draw
+    only depends on the rack names, so the unresolved list gives the same plan."""
     if plan.get('racks'):
-        return {str(k): list(v) for k, v in plan['racks'].items()}
+        racks = {str(k): [str(x) for x in v] for k, v in plan['racks'].items()}
+        if plan.get('racks_by', 'node') == 'host' and resolve:
+            by_host = {n['host']: n['name'] for n in (live_nodes if live_nodes is not None else cluster.nodes())}
+            missing = sorted(h for members in racks.values() for h in members if h not in by_host)
+            if missing:
+                raise SystemExit(f'Hosts in the plan that no node of this cluster carries: {", ".join(missing)}')
+            racks = {r: [by_host[h] for h in members] for r, members in racks.items()}
+        return racks
     key = plan.get('rack_label')
     if not key:
         raise SystemExit('The plan needs either `racks` (rack -> node names) or `rack_label`.')
@@ -418,7 +431,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     os.makedirs(plan['_dir'], exist_ok=True)
     shutil.copy(plan['_path'], os.path.join(plan['_dir'], 'plan.yaml'))
     state = State(plan)
-    points = select(build_points(plan, inventory(plan)), args.only)
+    points = select(build_points(plan, inventory(plan, resolve=True)), args.only)
     statuses = {p['id']: state.point(p['id'])['status'] for p in points}
     todo = [p for p in points if statuses[p['id']] != 'done' and (args.retry_failed or statuses[p['id']] != 'failed')]
     if not todo:

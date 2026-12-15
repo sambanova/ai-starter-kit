@@ -16,6 +16,7 @@ dataset_workers: 8                        # processes building prompts
 racks:
   rack01: [node-1, node-2]
   rack02: [node-3, node-4]
+# racks_by: host                          # the lists above hold host names (the nodes' host label), not node names
 # ... or, if the nodes carry a rack label, remove `racks` and set it here:
 # rack_label: <node label holding the rack name>
 

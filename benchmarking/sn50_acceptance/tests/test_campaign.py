@@ -95,10 +95,11 @@ seed: 7
 nodes_per_rack: 2
 rack_counts: [1, 2]
 dataset_workers: 1
+racks_by: host
 racks:
-  rackA: [n1, n2]
-  rackB: [n3, n4]
-  rackC: [n5, n6]
+  rackA: [h1, h2]
+  rackB: [h3, h4]
+  rackC: [h5, h6]
 deploy:
   mode: kubectl
   name: qwen-acc
@@ -164,6 +165,7 @@ deploy:
         )
         assert set(state[pid]['placement']['nodes']) <= set(state[pid]['drawn_nodes']), state[pid]['placement']
         assert len(state[pid]['placement']['nodes']) == state[pid]['nodes']
+        assert all(n.startswith('n') for n in state[pid]['drawn_nodes']), 'hosts should be resolved to node names'
         assert not os.path.exists(os.path.join(cdir, 'datasets', pid)), f'{pid} datasets should be deleted'
         assert os.path.exists(os.path.join(cdir, 'points', pid, 'env', 'nodes.txt'))
         with open(os.path.join(cdir, 'points', pid, 'run_point.log')) as fh:
