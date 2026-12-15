@@ -305,6 +305,7 @@ def main() -> None:
             manifest = json.load(fh)
         cfg = manifest['config']
         configs[cfg['label']] = cfg
+        probe_rate = (manifest.get('acceptance_probe') or {}).get('acceptance_rate_mean')
         with open(os.path.join(point_dir, 'runs.jsonl')) as fh:
             entries = [json.loads(line) for line in fh if line.strip()]
         for e in entries:
@@ -321,7 +322,13 @@ def main() -> None:
                 'point_dir': os.path.basename(point_dir),
             }
             all_requests += [{**tags, **r} for r in rows]
-            all_runs.append({**tags, 'started_at': e.get('started_at'), **summarize_run(rows, e['sn50_concurrency'])})
+            run = {**tags, 'started_at': e.get('started_at'), **summarize_run(rows, e['sn50_concurrency'])}
+            # The throughput runs do not ask for the acceptance rate; a point may carry a separate
+            # probe (run_point.py). Say which one the number comes from.
+            run['acceptance_rate_source'] = 'run' if run.get('acceptance_rate_mean') is not None else ''
+            if run.get('acceptance_rate_mean') is None and probe_rate is not None:
+                run['acceptance_rate_mean'], run['acceptance_rate_source'] = probe_rate, 'probe'
+            all_runs.append(run)
 
     if not all_runs:
         raise SystemExit('No runs found. Point this at a folder that contains run_point.py output.')

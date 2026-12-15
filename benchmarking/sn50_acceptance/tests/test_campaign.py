@@ -6,7 +6,8 @@ Covers: the preflight refusing to start while another deployment serves the same
 two-point campaign in kubectl mode (racks drawn from the seed, nodes labelled and unlabelled,
 deployment applied and deleted, placement recorded, datasets deleted, report with both rows);
 resume doing nothing once every point is done; and run_point.py refusing to measure when the
-deployment has more rank pods than --nodes.
+deployment has more rank pods than --nodes or runs with a forbidden environment variable; the
+acceptance-rate probe and the full nodeSelector on the group.
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ repeats: 2
 cooldown_s: 0
 timeout_s: 120
 sampling_params: {{ignore_eos: true}}
+acceptance_probe_requests_per_worker: 1
 results_root: {os.path.join(tmp, 'results')}
 """,
     )
@@ -104,6 +106,7 @@ deploy:
   poll_s: 0.2
   ready_timeout_s: 20
   teardown_timeout_s: 20
+  forbidden_env: [PROFILE_ON]
   template:
     bundle: fake-bundle
     groups: [{{name: default, qosList: [free]}}]
@@ -167,12 +170,25 @@ deploy:
             log = fh.read()
         assert log.count('prompts ready (reused)') == 2, f'{pid} should reuse the datasets built in the background'
         assert 'Placement OK' in log, log[-1500:]
+        assert 'Environment OK' in log, log[-1500:]
+        point_dirs = [d for d in os.listdir(os.path.join(cdir, 'points', pid)) if d[:2] == '20']
+        with open(os.path.join(cdir, 'points', pid, point_dirs[0], 'manifest.json')) as fh:
+            manifest = json.load(fh)
+        assert manifest['forbidden_env_checked'] == ['PROFILE_ON'], manifest['forbidden_env_checked']
+        probe = manifest['acceptance_probe']
+        assert probe.get('acceptance_rate_mean') == 0.7 and probe['requests_with_rate'] == probe['requests'], probe
     with open(state_path) as fh:
         st = json.load(fh)
     assert not st['modeldeployments'], 'deployment should be deleted after the last point'
     assert all('sn50-acceptance/pool' not in labels for labels in st['nodes'].values()), 'pool labels should be removed'
     applies = [c for c in st['calls'] if c.startswith('apply')]
     assert len(applies) == 2, st['calls']
+    for spec, pid in zip(st['applied'], ('r01', 'r02')):
+        want = {'arch': 'sn50', 'sn50-acceptance/pool': pid}
+        assert spec['groups'][0]['nodeSelector'] == want, spec['groups'][0]  # full selector on the group
+    with open(os.path.join(cdir, 'report', 'runs.csv')) as fh:
+        sources = {r['acceptance_rate_source'] for r in csv.DictReader(fh)}
+    assert sources == {'probe'}, sources  # throughput runs carry no rate; it comes from the probe
     with open(os.path.join(cdir, 'report', 'table2_fake-qwen.csv')) as fh:
         rows = {int(r['nodes']): r for r in csv.DictReader(fh)}
     assert sorted(rows) == [2, 4], rows.keys()
@@ -194,6 +210,19 @@ deploy:
         env=env, cwd=PKG, capture_output=True, text=True,
     )  # fmt: skip
     assert res.returncode != 0 and '3 ready rank pods, expected 2' in res.stderr, (res.returncode, res.stderr[-1500:])
+
+    # 6. ... and when a forbidden variable (profiling) is set in the pods.
+    st['extra_pods'] = 0
+    st['pod_env'] = {'PROFILE_ON': '1'}
+    with open(state_path, 'w') as fh:
+        json.dump(st, fh)
+    res = subprocess.run(
+        [sys.executable, os.path.join(PKG, 'run_point.py'), '--config', config, '--nodes', '2',
+         '--deployment', 'qwen-x', '--forbidden-env', 'PROFILE_ON', '--results-dir', os.path.join(tmp, 'guard2')],
+        env=env, cwd=PKG, capture_output=True, text=True,
+    )  # fmt: skip
+    assert res.returncode != 0 and 'Environment check failed' in res.stderr, (res.returncode, res.stderr[-1500:])
+    assert 'PROFILE_ON' in res.stderr, res.stderr[-1500:]
 
     server.shutdown()
     server.server_close()

@@ -8,8 +8,8 @@ State lives in the JSON file named by FAKE_KUBE_STATE:
 Supports what cluster.py and capture_env.sh call: get nodes / modeldeployments / pods (-o json,
 other outputs print a stub), label nodes, apply -f - (a ModelDeployment: its rank pods are
 scheduled at once on nodes matching the nodeSelector and reported ready), delete modeldeployment,
-config current-context. `extra_pods` adds that many ready rank pods on top of the expected ones,
-to test that a wrong placement is caught.
+exec <pod> -- env (prints `pod_env`), config current-context. `extra_pods` adds that many ready
+rank pods on top of the expected ones, to test that a wrong placement is caught.
 """
 
 from __future__ import annotations
@@ -37,7 +37,8 @@ def pods_for(st: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
     spec = md['spec']
     replicas = int((spec.get('groups') or [{}])[0].get('minReplicas', 1))
     npi = st.get('nodes_per_instance', 2)
-    selector = spec.get('nodeSelector') or {}
+    # As in the operator: a group's nodeSelector replaces the spec-level one.
+    selector = (spec.get('groups') or [{}])[0].get('nodeSelector') or spec.get('nodeSelector') or {}
     fits = sorted(n for n, labels in st['nodes'].items() if all(labels.get(k) == v for k, v in selector.items()))
     pods: List[Dict[str, Any]] = []
     for r in range(replicas):
@@ -129,8 +130,13 @@ def main(argv: List[str]) -> int:
         md = json.load(sys.stdin)
         key = f'{md["metadata"]["namespace"]}/{md["metadata"]["name"]}'
         st['modeldeployments'][key] = {'spec': md['spec'], '_servingNames': st.get('serving_names', [])}
+        st.setdefault('applied', []).append(md['spec'])
         save(st)
         print(f'modeldeployment.sambanova.ai/{md["metadata"]["name"]} created')
+        return 0
+    if args[0] == 'exec' and args[-1] == 'env':
+        for k, v in {'PATH': '/usr/bin', **st.get('pod_env', {})}.items():
+            print(f'{k}={v}')
         return 0
     if args[:2] == ['delete', 'modeldeployment']:
         ns = args[args.index('-n') + 1]

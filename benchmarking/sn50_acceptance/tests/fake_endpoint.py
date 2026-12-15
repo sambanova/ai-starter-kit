@@ -74,8 +74,10 @@ def make_server(
                 'time_to_first_token': ttft,
                 'total_latency': time.monotonic() - t0,
                 'completion_tokens_after_first_per_sec': (sent - 1) / decode_s if decode_s else None,
-                'acceptance_rate': 0.7,
             }
+            # Like the real server: the acceptance rate only comes back in debugging mode.
+            if 'accuracy_debug' in (self.headers.get('ss-sn-options') or ''):
+                usage['acceptance_rate'] = 0.7
             final = {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'length'}], 'usage': usage}
             self.wfile.write(f'data: {json.dumps(final)}\n\n'.encode())
             self.wfile.write(b'data: [DONE]\n\n')

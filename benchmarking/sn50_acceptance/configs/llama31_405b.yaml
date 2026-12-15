@@ -22,4 +22,7 @@ timeout_s: 3600
 
 sampling_params:             # extra request fields sent with every request
   ignore_eos: true           # explicit so it is recorded in the manifest
+# Short extra run in the Kit's debugging mode after the repeats, to read the draft acceptance
+# rate (kept out of the throughput numbers). 0 or absent: no probe.
+acceptance_probe_requests_per_worker: 2
 results_root: ../data/sn50_acceptance

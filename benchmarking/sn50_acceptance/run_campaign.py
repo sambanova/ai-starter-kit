@@ -211,8 +211,12 @@ class KubectlDeployer(Deployer):
         for g in spec.get('groups') or [{'name': 'default'}]:
             g['minReplicas'] = point['instances']
         spec.setdefault('groups', [{'name': 'default', 'minReplicas': point['instances']}])
-        if self.d['pin'] == 'label':
-            spec['nodeSelector'] = {**(spec.get('nodeSelector') or {}), self.d['pool_label']: point['id']}
+        # A group's nodeSelector replaces the operator's default one, so each group gets the full
+        # selector: the template's (which must carry the cluster's arch label), its own, the pool.
+        base = spec.get('nodeSelector') or {}
+        for g in spec['groups']:
+            if self.d['pin'] == 'label':
+                g['nodeSelector'] = {**base, **(g.get('nodeSelector') or {}), self.d['pool_label']: point['id']}
         return {
             'apiVersion': 'sambanova.ai/v1alpha1',
             'kind': 'ModelDeployment',
@@ -340,6 +344,8 @@ def run_one(plan: Dict[str, Any], state: State, deployer: Deployer, point: Dict[
         ]  # fmt: skip
         if allowed:
             cmd += ['--allowed-nodes', ','.join(allowed)]
+        if plan['deploy'].get('forbidden_env'):
+            cmd += ['--forbidden-env', ','.join(plan['deploy']['forbidden_env'])]
         state.log(f'{pid}: measuring at concurrency {point["concurrency"]}')
         with open(os.path.join(pdir, 'run_point.log'), 'w') as log:
             res = subprocess.run(cmd, cwd=HERE, stdout=log, stderr=subprocess.STDOUT)

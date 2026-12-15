@@ -106,9 +106,24 @@ python run_campaign.py status campaigns/<name>.local.yaml # one line per point: 
 Deploy modes (`deploy.mode` in the plan): `manual` pauses at each point, says what to deploy and
 waits for Enter, then does the checks itself; `kubectl` applies a ModelDeployment with
 `groups[].minReplicas` set per point and a `nodeSelector` on a temporary node label
-(`sn50-acceptance/pool=<point>`) that it sets on the drawn racks and removes afterwards. Before
+(`sn50-acceptance/pool=<point>`) that it sets on the drawn racks and removes afterwards. The
+selector goes on each group and replaces the operator's default one, so the template's
+`nodeSelector` must carry the arch label your cluster uses; it is merged in. Before
 starting, the campaign refuses to run if another deployment serves the same model, since the
 gateway could send it part of the load.
+
+Two more checks, both optional:
+
+- `deploy.forbidden_env` in the plan lists environment variables that must not be set in the
+  serving pods (profiling or debug switches). A point is not measured if one is found.
+- `acceptance_probe_requests_per_worker` in the model config adds a short run in the Kit's
+  debugging mode after the repeats, on its own prompts, to read the draft acceptance rate of a
+  speculative-decoding model. It is stored in the manifest and shown in `runs.csv`
+  (`acceptance_rate_source: probe`); it never enters the throughput numbers.
+
+Before a campaign, check that the gateway's rate limits and queue depth for the tier you use are
+above what the largest point sends (its concurrency in flight, and requests per minute of about
+concurrency x 60 / seconds per request). Default tiers are usually far below that.
 
 Everything lands in `../data/sn50_acceptance/campaigns/<name>/`: `state.json` (status of every
 point, racks drawn, placement), `campaign.log`, `points/<id>/` (snapshot and run_point output)

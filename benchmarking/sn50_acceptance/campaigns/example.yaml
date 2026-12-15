@@ -24,11 +24,14 @@ deploy:
   name: <model-deployment>    # manual: the deployment you scale; kubectl: the one the script creates
   namespace: <namespace>
   ready_timeout_s: 1800
+  # forbidden_env: [<VAR>]    # variables that must not be set in the pods (profiling, debug)
   enforce_drawn_nodes: true   # false if the deployment can't be pinned to chosen racks (then only the node count is checked)
-  # kubectl mode only: the ModelDeployment spec. groups[].minReplicas and a pool nodeSelector
-  # (sn50-acceptance/pool=<point>) are set per point.
+  # kubectl mode only: the ModelDeployment spec. Per point, groups[].minReplicas is set and each
+  # group gets nodeSelector = this nodeSelector + sn50-acceptance/pool=<point>. A group selector
+  # replaces the operator's default, so put the arch label your cluster uses here.
   template:
     bundle: <bundle-name>
     groups:
       - name: default
-    nodeSelector: {}
+    nodeSelector:
+      <arch-label>: <value>

@@ -142,6 +142,23 @@ def check_placement(
     return pl
 
 
+def forbidden_env(deployment: str, namespace: str, names: List[str]) -> Dict[str, List[str]]:
+    """Which of the environment variables `names` are set in each ready rank pod (pod -> names found).
+
+    Used to refuse measuring on a deployment that runs with profiling or debug switches on. Reads
+    the environment with `kubectl exec <pod> -- env`; raises if a pod cannot be read."""
+    found: Dict[str, List[str]] = {}
+    wanted = set(names)
+    for p in rank_pods(deployment, namespace):
+        if not p['ready']:
+            continue
+        out = kubectl('exec', p['name'], '-n', namespace, '--', 'env')
+        hit = sorted({line.split('=', 1)[0] for line in out.splitlines() if '=' in line} & wanted)
+        if hit:
+            found[p['name']] = hit
+    return found
+
+
 def wait_for(predicate: Any, timeout_s: float, interval_s: float = 10.0, what: str = 'condition') -> None:
     deadline = time.monotonic() + timeout_s
     last_error = ''

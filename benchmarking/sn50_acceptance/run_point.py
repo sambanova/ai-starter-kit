@@ -16,6 +16,11 @@ Usage:
 Placement check: with --deployment, the run refuses to start unless the deployment has exactly
 --nodes ready rank pods, one per node (and within --allowed-nodes when given), and checks again
 after the last repeat. Without --deployment nothing is checked and the manifest says so.
+With --forbidden-env A,B it also refuses to start if any of those variables is set in a pod.
+
+Acceptance rate: when the config sets acceptance_probe_requests_per_worker, a short extra run in
+the Kit's debugging mode follows the repeats and its mean draft acceptance rate goes into the
+manifest. It is not part of the throughput numbers.
 """
 
 from __future__ import annotations
@@ -64,7 +69,12 @@ def git_info() -> Dict[str, str]:
 
 
 def run_kit(
-    cfg: Dict[str, Any], dataset: str, concurrency: int, results_dir: str, metadata: Dict[str, Any]
+    cfg: Dict[str, Any],
+    dataset: str,
+    concurrency: int,
+    results_dir: str,
+    metadata: Dict[str, Any],
+    debug_mode: bool = False,
 ) -> Dict[str, Any]:
     """One Kit custom-mode run. Returns the paths of the files the Kit wrote."""
     from benchmarking.benchmarking_tools.kit.src.job_kwargs import build_job_kwargs
@@ -82,6 +92,8 @@ def run_kit(
         'llm_api': 'sncloud',
         'user_metadata': metadata,
         'num_warmup_requests': 0,  # warm-up is a separate run on separate prompts
+        # The Kit's debugging mode asks the server for extra usage fields (the draft acceptance rate).
+        'use_debugging_mode': debug_mode,
     }
     constructor_kwargs, run_kwargs = build_job_kwargs(job, 'custom')
     evaluator = CustomPerformanceEvaluator(**constructor_kwargs)
@@ -90,6 +102,38 @@ def run_kit(
         'summary_file': getattr(evaluator, 'summary_file_path', None),
         'requests_file': getattr(evaluator, 'individual_responses_file_path', None),
         'run_uuid': str(evaluator.run_uuid),
+    }
+
+
+def acceptance_probe(
+    builder: PromptBuilder,
+    cfg: Dict[str, Any],
+    point_dir: str,
+    ds_dir: str,
+    concurrency: int,
+    tag: str,
+    workers: int,
+    meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    """A short extra run in the Kit's debugging mode, on its own prompts, to read the draft
+    acceptance rate. Kept out of runs.jsonl so it never enters the throughput numbers."""
+    n = concurrency * int(cfg['acceptance_probe_requests_per_worker'])
+    path = os.path.join(ds_dir, 'acceptance_probe.jsonl')
+    make_dataset(builder, n, cfg['input_tokens'], f'{tag}-probe', path, workers=workers)
+    files = run_kit(
+        cfg, path, concurrency, os.path.join(point_dir, 'acceptance_probe'), {**meta, 'sn50_phase': 'probe'}, True
+    )
+    rates: List[float] = []
+    if files.get('requests_file') and os.path.exists(files['requests_file']):
+        with open(files['requests_file']) as fh:
+            rates = [float(r['acceptance_rate']) for r in json.load(fh) if r.get('acceptance_rate') is not None]
+    return {
+        'requests': n,
+        'requests_with_rate': len(rates),
+        'acceptance_rate_mean': sum(rates) / len(rates) if rates else None,
+        'acceptance_rate_min': min(rates) if rates else None,
+        'acceptance_rate_max': max(rates) if rates else None,
+        **files,
     }
 
 
@@ -168,6 +212,10 @@ def main() -> None:
     p.add_argument('--deployment', help='ModelDeployment to check before and after: exactly --nodes ready pods')
     p.add_argument('--namespace', default='sambastack')
     p.add_argument('--allowed-nodes', help='Comma-separated node names the pods must stay within')
+    p.add_argument(
+        '--forbidden-env',
+        help='Comma-separated environment variables that must not be set in the pods (profiling, debug)',
+    )
     args = p.parse_args()
 
     cfg = load_config(args.config)
@@ -213,6 +261,9 @@ def main() -> None:
     if not args.dry_run and not os.environ.get('SAMBANOVA_API_KEY'):
         sys.exit('SAMBANOVA_API_KEY is not set')
 
+    forbidden = [n for n in (args.forbidden_env or '').split(',') if n]
+    if forbidden and not args.deployment:
+        sys.exit('--forbidden-env needs --deployment')
     placement_before: Optional[Dict[str, Any]] = None
     if args.deployment and not args.dry_run:
         try:
@@ -222,6 +273,17 @@ def main() -> None:
                 os.rmdir(point_dir)
             sys.exit(f'Placement check failed, not measuring: {e}')
         print(f'Placement OK: {placement_before["ready_pods"]} pods on {", ".join(placement_before["hosts"])}')
+        if forbidden:
+            try:
+                found = cluster.forbidden_env(args.deployment, args.namespace, forbidden)
+            except cluster.KubectlError as e:
+                found = {'(could not read the pods)': [str(e)]}
+            if found:
+                if not os.listdir(point_dir):
+                    os.rmdir(point_dir)
+                detail = '; '.join(f'{pod}: {", ".join(v)}' for pod, v in sorted(found.items()))
+                sys.exit(f'Environment check failed, not measuring: {detail}')
+            print(f'Environment OK: none of {", ".join(forbidden)} set in the pods')
     elif not args.dry_run:
         print('Note: no --deployment given, so the number of nodes serving this point is not checked.')
 
@@ -238,6 +300,7 @@ def main() -> None:
         'dry_run': args.dry_run,
         'placement_before': placement_before,
         'placement_checked': placement_before is not None,
+        'forbidden_env_checked': forbidden if placement_before is not None else [],
     }
     with open(os.path.join(point_dir, 'manifest.json'), 'w') as fh:
         json.dump(manifest, fh, indent=2)
@@ -278,6 +341,16 @@ def main() -> None:
 
         if r < repeats:
             time.sleep(cfg.get('cooldown_s', 0))
+
+    if cfg.get('acceptance_probe_requests_per_worker') and not args.dry_run:
+        print('Acceptance-rate probe (debugging mode, not part of the throughput runs)')
+        meta = {'sn50_label': cfg['label'], 'sn50_nodes': args.nodes, 'sn50_concurrency': concurrency}
+        try:
+            probe = acceptance_probe(builder, cfg, point_dir, ds_dir, concurrency, tag, args.workers, meta)
+        except Exception as e:  # the probe must never cost the measured runs
+            probe = {'error': str(e)}
+        manifest['acceptance_probe'] = probe
+        print(f'Acceptance-rate probe: {json.dumps({k: v for k, v in probe.items() if not k.endswith("_file")})}')
 
     manifest['finished_at'] = dt.datetime.now().isoformat()
     exit_code = 0
