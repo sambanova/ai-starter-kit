@@ -31,9 +31,12 @@ import json
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 import time
+from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -45,6 +48,49 @@ if REPO_ROOT not in sys.path:
 
 import cluster  # noqa: E402
 from make_dataset import PromptBuilder, load_tokenizer, make_dataset  # noqa: E402
+
+
+def cache_endpoint_dns(api_base: Optional[str]) -> Optional[str]:
+    """Resolve the endpoint's host once and reuse the answer for the rest of the point.
+
+    The Kit opens a new connection per request, so a long point makes thousands of DNS lookups.
+    A resolver that fails for a moment (a VPN, for instance) then shows up as failed requests that
+    never reached the endpoint. Only lookups of the endpoint's host are cached; a lookup that
+    fails is retried a few times before the error is passed on. Returns the host, or None.
+    """
+    host = urlparse(api_base or '').hostname
+    if not host:
+        return None
+    original = socket.getaddrinfo
+    if getattr(original, '_endpoint_dns_cache', False):
+        return host
+    cache: Dict[Any, Any] = {}
+    lock = threading.Lock()
+
+    def cached(name: Any, *args: Any, **kwargs: Any) -> Any:
+        if name != host:
+            return original(name, *args, **kwargs)
+        key = (args, tuple(sorted(kwargs.items())))
+        with lock:
+            if key in cache:
+                return cache[key]
+        last: Optional[Exception] = None
+        for attempt in range(5):
+            try:
+                answer = original(name, *args, **kwargs)
+            except socket.gaierror as e:
+                last = e
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            with lock:
+                cache[key] = answer
+            return answer
+        assert last is not None
+        raise last
+
+    cached._endpoint_dns_cache = True  # type: ignore[attr-defined]
+    socket.getaddrinfo = cached  # type: ignore[assignment]
+    return host
 
 
 def load_config(path: str) -> Dict[str, Any]:
@@ -261,6 +307,7 @@ def main() -> None:
     if not args.dry_run and not os.environ.get('SAMBANOVA_API_KEY'):
         sys.exit('SAMBANOVA_API_KEY is not set')
 
+    dns_cached_host = None if args.dry_run else cache_endpoint_dns(os.environ.get('SAMBANOVA_API_BASE'))
     forbidden = [n for n in (args.forbidden_env or '').split(',') if n]
     if forbidden and not args.deployment:
         sys.exit('--forbidden-env needs --deployment')
@@ -301,6 +348,7 @@ def main() -> None:
         'placement_before': placement_before,
         'placement_checked': placement_before is not None,
         'forbidden_env_checked': forbidden if placement_before is not None else [],
+        'endpoint_dns_cached_for': dns_cached_host,
     }
     with open(os.path.join(point_dir, 'manifest.json'), 'w') as fh:
         json.dump(manifest, fh, indent=2)
